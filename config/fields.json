@@ -1,0 +1,24 @@
+{
+  "target_fields": [
+    "name",
+    "specialty",
+    "subspecialty",
+    "email",
+    "phone",
+    "hospital_name",
+    "address",
+    "credentials",
+    "linkedin_url",
+    "influence_summary",
+    "strategic_summary",
+    "additional_contacts",
+    "publication_summary",
+    "personal_website"
+  ],
+  "field_synonyms": {
+    "email": ["email", "e_mail", "mail", "emailaddress"],
+    "linkedin_url": ["linkedin", "linkedin_url", "linked_in", "linkedinprofile", "linkedinprofileurl"],
+    "phone": ["phone", "phone_number", "telephone", "tel"],
+    "hospital_name": ["hospital", "hospital_name", "institution", "clinic"]
+  }
+}

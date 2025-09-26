@@ -5,7 +5,13 @@ import React, {
   SetStateAction,
   Dispatch,
 } from "react";
-import { SpreadsheetData, Position } from "../types";
+import {
+  SpreadsheetData,
+  Position,
+  BatchStatusResponse,
+  EnrichmentRowResult,
+  BatchRowResult,
+} from "../types";
 import { Sparkles, Trash2, Pencil, Plus } from "lucide-react";
 import { motion } from "framer-motion";
 import { ToastDetail } from "../App";
@@ -15,17 +21,14 @@ interface SpreadsheetProps {
   data: SpreadsheetData;
   setData: Dispatch<SetStateAction<SpreadsheetData>>;
   setToast: Dispatch<SetStateAction<ToastDetail>>;
-  apiKey: string;
+  apiUrl: string;
 }
-
-// Add API URL from environment
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
 const Spreadsheet: React.FC<SpreadsheetProps> = ({
   setToast,
   data,
   setData,
-  apiKey,
+  apiUrl,
 }) => {
   const [activeCell, setActiveCell] = useState<Position | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -37,6 +40,136 @@ const Spreadsheet: React.FC<SpreadsheetProps> = ({
     col: number;
   } | null>(null);
 
+  const normalizeFieldKey = (header: string) =>
+    header.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+
+  const getFieldKey = (dataset: SpreadsheetData, index: number): string | null => {
+    if (dataset.fieldKeys && index < dataset.fieldKeys.length) {
+      const key = dataset.fieldKeys[index];
+      if (key === null || key === undefined) {
+        return null;
+      }
+      return key;
+    }
+
+    if (dataset.headerTypes && dataset.headerTypes[index] === "extra") {
+      return null;
+    }
+
+    const header = dataset.headers[index];
+    if (!header) {
+      return null;
+    }
+
+    const normalized = normalizeFieldKey(header);
+    return normalized || null;
+  };
+
+  const isTargetColumn = (dataset: SpreadsheetData, index: number): boolean => {
+    if (dataset.headerTypes) {
+      return dataset.headerTypes[index] === "target";
+    }
+    const key = getFieldKey(dataset, index);
+    return !!key;
+  };
+
+  const buildRowContext = (dataset: SpreadsheetData, row: typeof data.rows[number]) => {
+    const structuredFields: Record<string, string> = {};
+    const extraColumns: Record<string, string> = {};
+
+    dataset.headers.forEach((header, index) => {
+      const cellValue = row[index]?.value ?? "";
+      if (!cellValue) {
+        return;
+      }
+
+      const fieldKey = getFieldKey(dataset, index);
+      if (fieldKey) {
+        structuredFields[fieldKey] = cellValue;
+      } else {
+        extraColumns[header] = cellValue;
+      }
+    });
+
+    if (!structuredFields.name) {
+      structuredFields.name = row[0]?.value ?? "";
+    }
+
+    return { structuredFields, extraColumns };
+  };
+
+  const sanitizeRecord = (record: Record<string, string | undefined | null>) => {
+    return Object.entries(record).reduce<Record<string, string>>((acc, [key, value]) => {
+      const trimmed = (value ?? "").trim();
+      if (trimmed) {
+        acc[key] = trimmed;
+      }
+      return acc;
+    }, {});
+  };
+
+  const buildApiContextPayload = (
+    structuredFields: Record<string, string>,
+    extraColumns: Record<string, string>,
+    fallbackName: string,
+  ) => {
+    const baseFields = new Set(["name", "hospital_name", "address", "phone"]);
+    const sanitizedStructured = sanitizeRecord(structuredFields);
+    const sanitizedExtras = sanitizeRecord(extraColumns);
+
+    const name = sanitizedStructured.name || fallbackName;
+    const hospitalName = sanitizedStructured.hospital_name || "";
+    const address = sanitizedStructured.address || "";
+    const phone = sanitizedStructured.phone || "";
+
+    const extras: Record<string, string> = {};
+    Object.entries(sanitizedStructured).forEach(([key, value]) => {
+      if (!baseFields.has(key)) {
+        extras[key] = value;
+      }
+    });
+
+    return {
+      name,
+      hospital_name: hospitalName,
+      address,
+      phone,
+      extras,
+      extra_columns: sanitizedExtras,
+    };
+  };
+
+  const applyRowResults = (rowIndex: number, rowResult?: BatchRowResult) => {
+    setData((prevData) => {
+      const updatedRows = [...prevData.rows];
+      const currentRow = [...updatedRows[rowIndex]];
+
+      prevData.headers.forEach((_, colIndex) => {
+        const fieldKey = getFieldKey(prevData, colIndex);
+        if (!fieldKey || fieldKey === "name") {
+          currentRow[colIndex] = { ...currentRow[colIndex], loading: false };
+          return;
+        }
+
+        const fieldData = rowResult?.fields?.[fieldKey];
+        if (fieldData && fieldData.value && fieldData.value !== "Information not found") {
+          const sources = (fieldData.sources || []).map((url) => ({ title: url, url }));
+          currentRow[colIndex] = {
+            value: fieldData.value,
+            enriched: true,
+            loading: false,
+            sources,
+          };
+        } else {
+          currentRow[colIndex] = { ...currentRow[colIndex], loading: false };
+        }
+      });
+
+      updatedRows[rowIndex] = currentRow;
+      return { ...prevData, rows: updatedRows };
+    });
+  };
+
   // Add a new row
   const addRow = () => {
     const newRows = [...data.rows];
@@ -46,27 +179,34 @@ const Spreadsheet: React.FC<SpreadsheetProps> = ({
 
   // Add a new column
   const addColumn = () => {
-    if (data.headers.length >= 5) return; // Limit to 5 columns
-
-    const newHeaders = [...data.headers, ""];
+    const newHeaders = [...data.headers, "New Column"];
+    const newHeaderTypes = data.headerTypes ? [...data.headerTypes, "extra"] : undefined;
+    const newFieldKeys = data.fieldKeys ? [...data.fieldKeys, null] : undefined;
     const newRows = data.rows.map((row) => [...row, { value: "" }]);
-    setData({ headers: newHeaders, rows: newRows });
+    setData({
+      ...data,
+      headers: newHeaders,
+      headerTypes: newHeaderTypes,
+      fieldKeys: newFieldKeys,
+      rows: newRows,
+    });
   };
 
-  // Delete a column
   const deleteColumn = (colIndex: number) => {
-    if (data.headers.length <= 1) return; // Prevent deleting the last column
+    if (colIndex === 0) return;
 
-    const newHeaders = [...data.headers];
-    newHeaders.splice(colIndex, 1);
+    const newHeaders = data.headers.filter((_, index) => index !== colIndex);
+    const newHeaderTypes = data.headerTypes?.filter((_, index) => index !== colIndex);
+    const newFieldKeys = data.fieldKeys?.filter((_, index) => index !== colIndex);
+    const newRows = data.rows.map((row) => row.filter((_, index) => index !== colIndex));
 
-    const newRows = data.rows.map((row) => {
-      const newRow = [...row];
-      newRow.splice(colIndex, 1);
-      return newRow;
+    setData({
+      ...data,
+      headers: newHeaders,
+      headerTypes: newHeaderTypes,
+      fieldKeys: newFieldKeys,
+      rows: newRows,
     });
-
-    setData({ headers: newHeaders, rows: newRows });
   };
 
   // Focus on cell
@@ -113,11 +253,198 @@ const Spreadsheet: React.FC<SpreadsheetProps> = ({
     }
   };
 
-  // Enrichment function that calls our streaming API
+  // Row enrichment function - enriches multiple fields for a single person
+  const pollTaskStatus = async (taskId: string): Promise<BatchStatusResponse> => {
+    const response = await fetch(`${apiUrl}/api/enrich-medical/batch/${taskId}`);
+    if (!response.ok) {
+      throw new Error(`Polling error ${response.status}`);
+    }
+    return (await response.json()) as BatchStatusResponse;
+  };
+
+  const pollUntilComplete = async (
+    taskId: string,
+    rowIndex: number,
+    onProgress?: (rowResult: EnrichmentRowResult) => void,
+  ) => {
+    let status: BatchStatusResponse;
+    do {
+      status = await pollTaskStatus(taskId);
+      if (status.result?.rows) {
+        status.result.rows.forEach((rowResult) => {
+          if (typeof rowResult.row_index === "number") {
+            applyRowResults(rowResult.row_index, rowResult);
+            if (rowResult.row_index === rowIndex) {
+              onProgress?.(rowResult);
+            }
+          }
+        });
+      }
+      if (status.status !== "completed") {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+    } while (status.status !== "completed");
+
+    status.result?.rows?.forEach((rowResult) => {
+      if (typeof rowResult.row_index === "number") {
+        applyRowResults(rowResult.row_index, rowResult);
+      }
+    });
+  };
+
+  const enrichRow = async (rowIndex: number) => {
+    const row = data.rows[rowIndex];
+    if (!row[0].value?.length) {
+      setToast({
+        message: "Please specify a name in the first column",
+        type: "error",
+        isShowing: true,
+      });
+      return;
+    }
+
+    // Set all enrichable cells in the row to loading state
+    const newRows = [...data.rows];
+    const newRow = [...row];
+    
+    // Only set loading for empty cells that will be enriched
+    data.headers.forEach((_, colIndex) => {
+      if (colIndex > 0 && isTargetColumn(data, colIndex)) {
+        const cellValue = row[colIndex]?.value?.trim();
+        if (!cellValue) {
+          newRow[colIndex] = { ...newRow[colIndex], loading: true };
+        }
+      }
+    });
+    newRows[rowIndex] = newRow;
+    setData({ ...data, rows: newRows });
+
+    try {
+      // Prepare context from existing row data
+    const fieldsToEnrich = data.headers
+      .map((_, colIndex) => {
+        const fieldKey = getFieldKey(data, colIndex);
+        if (colIndex === 0 || !fieldKey) {
+          return null;
+        }
+        const cellValue = row[colIndex]?.value?.trim();
+        if (cellValue) {
+          return null;
+        }
+        return fieldKey;
+      })
+      .filter((fieldKey): fieldKey is string => Boolean(fieldKey));
+
+      // Check if there are any fields to enrich
+      if (fieldsToEnrich.length === 0) {
+        setToast({
+          message: `No empty fields to enrich for ${row[0].value}`,
+          type: "info",
+          isShowing: true,
+        });
+        // Remove loading state (only from cells that were set to loading)
+        const noEnrichRows = [...data.rows];
+        const noEnrichRow = [...row];
+        data.headers.forEach((header, colIndex) => {
+          if (colIndex > 0 && header.trim() !== "") {
+            const cellValue = row[colIndex]?.value?.trim();
+            if (!cellValue || cellValue === "") {
+              noEnrichRow[colIndex] = { ...noEnrichRow[colIndex], loading: false };
+            }
+          }
+        });
+        noEnrichRows[rowIndex] = noEnrichRow;
+        setData({ ...data, rows: noEnrichRows });
+        return;
+      }
+
+      console.log(`Enriching ${fieldsToEnrich.length} fields for ${row[0].value}:`, fieldsToEnrich);
+
+    const { structuredFields, extraColumns } = buildRowContext(data, row);
+      const payload = {
+        rows: [
+          {
+            context: {
+              name: structuredFields.name,
+              hospital_name: structuredFields.hospital_name,
+              address: structuredFields.address,
+              phone: structuredFields.phone,
+              extras: structuredFields,
+              extra_columns: extraColumns,
+            },
+            target_fields: fieldsToEnrich,
+          row_index: rowIndex,
+          },
+        ],
+      };
+
+      const response = await fetch(`${apiUrl}/api/enrich-medical/batch`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      }
+
+      const { task_id } = await response.json();
+
+      const finalRow = await pollUntilComplete(task_id, rowIndex);
+
+      const enrichedCount = finalRow
+        ? Object.values(finalRow.fields || {}).filter(
+            (field) => field.value && field.value !== "Information not found",
+          ).length
+        : 0;
+
+      setToast({
+        message: `Enrichment complete for ${row[0].value}: ${enrichedCount}/${fieldsToEnrich.length}`,
+        type: enrichedCount > 0 ? "success" : "info",
+        isShowing: true,
+      });
+    } catch (error) {
+      console.error('Row enrichment error:', error);
+      
+      // Remove loading state on error (only from cells that were set to loading)
+      const errorRows = [...data.rows];
+      const errorRow = [...row];
+      data.headers.forEach((header, colIndex) => {
+        if (colIndex > 0 && header.trim() !== "") {
+          const cellValue = row[colIndex]?.value?.trim();
+          if (!cellValue || cellValue === "") {
+            errorRow[colIndex] = { ...errorRow[colIndex], loading: false };
+          }
+        }
+      });
+      errorRows[rowIndex] = errorRow;
+      setData({ ...data, rows: errorRows });
+      
+      setToast({
+        message: `Failed to enrich row: ${error instanceof Error ? error.message : 'Unknown error'}`,
+        type: "error",
+        isShowing: true,
+      });
+    }
+  };
+
+  // Agentic column enrichment using sequential row processing
   const enrichColumn = async (colIndex: number) => {
-    if (!data.headers[colIndex]) {
+    const header = data.headers[colIndex];
+    if (!header) {
       setToast({
         message: "Please set the column header",
+        type: "error",
+        isShowing: true,
+      });
+      return;
+    }
+
+    if (!isTargetColumn(data, colIndex)) {
+      setToast({
+        message: "This column is not mapped to an enrichable field",
         type: "error",
         isShowing: true,
       });
@@ -133,180 +460,153 @@ const Spreadsheet: React.FC<SpreadsheetProps> = ({
       return;
     }
 
-    // Set all cells in the column to loading state at once
-    const newRows = data.rows.map((row) => {
-      const newRow = [...row];
-      if (newRow[0].value?.length) {
+    // Get rows that need enrichment in this column
+    const rowsToEnrich = data.rows
+      .map((row, index) => ({ row, index }))
+      .filter(({ row }) => {
+        const hasName = row[0]?.value?.trim();
+        const needsEnrichment = !row[colIndex]?.value?.trim() || row[colIndex].value === "";
+        return hasName && needsEnrichment;
+      });
+
+    if (rowsToEnrich.length === 0) {
+      setToast({
+        message: "No cells need enrichment in this column",
+        type: "info",
+        isShowing: true,
+      });
+      return;
+    }
+
+    // Set loading state for cells that need enrichment
+    const loadingRows = data.rows.map((row, rowIndex) => {
+      const needsEnrichment = rowsToEnrich.some(({ index }) => index === rowIndex);
+      if (needsEnrichment) {
+        const newRow = [...row];
         newRow[colIndex] = { ...newRow[colIndex], loading: true };
+        return newRow;
       }
-      return newRow;
+      return row;
     });
-    setData({ ...data, rows: newRows });
+    setData({ ...data, rows: loadingRows });
 
     try {
-      // Prepare surgeons data with context from other columns
-      const surgeons = data.rows
-        .filter(row => row[0].value?.length) // Only include rows with names
-        .map((row) => {
-          const surgeon: any = { name: row[0].value };
-          
-          // Add context from other columns
-          data.headers.forEach((header, idx) => {
-            if (idx !== 0 && idx !== colIndex && header.trim() !== "") {
-              const headerKey = header.toLowerCase().replace(/\s+/g, '_');
-              if (row[idx]?.value) {
-                surgeon[headerKey] = row[idx].value;
-              }
+      let processedCount = 0;
+      let successfulCount = 0;
+      const fieldKey = getFieldKey(data, colIndex);
+      if (!fieldKey) {
+        throw new Error("Column is not enrichable");
+      }
+
+      setToast({
+        message: `Starting agentic column enrichment for ${rowsToEnrich.length} cells...`,
+        type: "info",
+        isShowing: true,
+      });
+
+      // Process each row sequentially using agentic approach
+      for (let i = 0; i < rowsToEnrich.length; i++) {
+        const { row, index: rowIndex } = rowsToEnrich[i];
+        const surgeonName = row[0].value;
+
+        try {
+          // Update progress
+          if (i > 0 && i % 5 === 0) {
+            setToast({
+              message: `Processing ${i + 1}/${rowsToEnrich.length}: ${surgeonName}`,
+              type: "info",
+              isShowing: true,
+            });
+          }
+
+          // Prepare context from other columns
+        const rowPayload = buildRowContext(data, row);
+        const payload = {
+          rows: [
+            {
+              context: buildApiContextPayload(
+                rowPayload.structuredFields,
+                rowPayload.extraColumns,
+                surgeonName,
+              ),
+              target_fields: [fieldKey],
+              row_index: rowIndex,
+            },
+          ],
+        };
+
+          const response = await fetch(`${apiUrl}/api/enrich-medical/batch`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(payload),
+          });
+
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+          }
+
+          const { task_id } = await response.json();
+          await pollUntilComplete(task_id, rowIndex, () => {
+            /* streaming updates applied in applyRowResults */
+          });
+
+          setData((prev) => {
+            const fieldData = prev.rows[rowIndex][colIndex];
+            if (fieldData?.value && fieldData.value !== "Information not found") {
+              successfulCount++;
             }
+            return prev;
+          });
+
+          processedCount++;
+
+          // Small delay between requests
+          if (i < rowsToEnrich.length - 1) {
+            await new Promise(resolve => setTimeout(resolve, 100));
+          }
+
+        } catch (rowError) {
+          console.error(`Error enriching row ${rowIndex} (${surgeonName}):`, rowError);
+          
+          // Remove loading state on error for this cell
+          setData(prevData => {
+            const errorRows = [...prevData.rows];
+            const errorRow = [...errorRows[rowIndex]];
+            errorRow[colIndex] = { ...errorRow[colIndex], loading: false };
+            errorRows[rowIndex] = errorRow;
+            return { ...prevData, rows: errorRows };
           });
           
-          return surgeon;
-        });
-
-      // Canonicalize the field heading on send
-      const canonicalizeField = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-      const targetFields = [canonicalizeField(data.headers[colIndex])]; // Single field enrichment
-
-      // Use fetch with streaming instead of EventSource since we need POST
-      const response = await fetch(`${API_URL}/api/enrich-medical/stream`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': apiKey ? `Bearer ${apiKey}` : '',
-        },
-        body: JSON.stringify({
-          surgeons,
-          target_fields: targetFields,
-          provider: 'vertex'
-        })
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-      }
-
-      const reader = response.body?.getReader();
-      if (!reader) {
-        throw new Error('Failed to get response reader');
-      }
-
-      let processedCount = 0;
-      const totalCount = surgeons.length;
-      let buffer = '';
-
-      // Process the stream
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          
-          if (done) break;
-
-          // Convert bytes to text and add to buffer
-          const chunk = new TextDecoder().decode(value, { stream: true });
-          buffer += chunk;
-
-          // Process complete SSE messages in buffer
-          let lines = buffer.split('\n');
-          buffer = lines.pop() || ''; // Keep incomplete line in buffer
-
-          for (const line of lines) {
-            if (line.startsWith('data: ')) {
-              try {
-                const eventData = JSON.parse(line.slice(6)); // Remove 'data: ' prefix
-                
-                switch (eventData.type) {
-                  case 'connected':
-                    setToast({
-                      message: "Starting enrichment...",
-                      type: "info",
-                      isShowing: true,
-                    });
-                    break;
-                    
-                  case 'field_complete':
-                    // Update the specific cell immediately
-                    const surgeonIdx = eventData.surgeon_idx;
-                    const value = eventData.value || "";
-                    const sources = eventData.sources || [];
-                    
-                    setData(prevData => {
-                      const updatedRows = [...prevData.rows];
-                      if (updatedRows[surgeonIdx]) {
-                        updatedRows[surgeonIdx][colIndex] = {
-                          value: value,
-                          sources: sources,
-                          enriched: value !== "" && value !== "Information not found",
-                          loading: false,
-                        };
-                      }
-                      return { ...prevData, rows: updatedRows };
-                    });
-                    
-                    processedCount++;
-                    
-                    // Show progress
-                    if (processedCount % 10 === 0 || processedCount === totalCount) {
-                      setToast({
-                        message: `Enriched ${processedCount}/${totalCount} cells...`,
-                        type: "info",
-                        isShowing: true,
-                      });
-                    }
-                    break;
-                    
-                  case 'field_error':
-                    // Handle individual field errors
-                    const errorSurgeonIdx = eventData.surgeon_idx;
-                    setData(prevData => {
-                      const updatedRows = [...prevData.rows];
-                      if (updatedRows[errorSurgeonIdx]) {
-                        updatedRows[errorSurgeonIdx][colIndex] = {
-                          value: "Error during enrichment",
-                          sources: [],
-                          enriched: false,
-                          loading: false,
-                        };
-                      }
-                      return { ...prevData, rows: updatedRows };
-                    });
-                    break;
-                    
-                  case 'enrichment_complete':
-                    setToast({
-                      message: `Enrichment completed! Processed ${processedCount} cells`,
-                      type: "success",
-                      isShowing: true,
-                    });
-                    return; // Exit the processing loop
-                }
-              } catch (error) {
-                console.error("Error parsing streaming data:", error);
-              }
-            }
-          }
+          processedCount++;
         }
-      } catch (streamError) {
-        console.error("Error reading stream:", streamError);
-        throw streamError;
-      } finally {
-        reader.releaseLock();
       }
+
+      // Final success message
+      setToast({
+        message: `Agentic column enrichment completed: ${successfulCount}/${rowsToEnrich.length} cells enriched`,
+        type: successfulCount > 0 ? "success" : "info",
+        isShowing: true,
+      });
 
     } catch (error) {
-      console.error("Error during enrichment:", error);
-      // Reset loading state on error for all cells at once
-      const errorRows = data.rows.map((row) => {
-        const newRow = [...row];
-        newRow[colIndex] = {
-          ...newRow[colIndex],
-          enriched: false,
-          loading: false,
-        };
-        return newRow;
+      console.error("Error during column enrichment:", error);
+      
+      // Reset loading state on error for all cells in column
+      const errorRows = data.rows.map((row, rowIndex) => {
+        const needsReset = rowsToEnrich.some(({ index }) => index === rowIndex);
+        if (needsReset) {
+          const newRow = [...row];
+          newRow[colIndex] = { ...newRow[colIndex], loading: false };
+          return newRow;
+        }
+        return row;
       });
       setData({ ...data, rows: errorRows });
+      
       setToast({
-        message: "Enrichment failed",
+        message: error instanceof Error ? error.message : "Agentic column enrichment failed",
         type: "error",
         isShowing: true,
       });
@@ -335,87 +635,156 @@ const Spreadsheet: React.FC<SpreadsheetProps> = ({
       return;
     }
 
+    // Get rows that have names and need enrichment
+    const rowsToEnrich = data.rows
+      .map((row, index) => ({ row, index }))
+      .filter(({ row }) => row[0]?.value?.trim());
+
+    if (rowsToEnrich.length === 0) {
+      setToast({
+        message: "No rows with names found to enrich",
+        type: "info",
+        isShowing: true,
+      });
+      return;
+    }
+
+    // Set loading state for all enrichable cells
     const loadingRows = data.rows.map((row) => {
       if (!row[0]?.value?.trim()) return row;
 
       return row.map((cell, colIndex) => {
         const hasHeader = data.headers[colIndex]?.trim();
-        return hasHeader && colIndex !== 0 && !cell.enriched
-          ? { ...cell, loading: true }
-          : cell;
+        const needsEnrichment = hasHeader && colIndex !== 0 && (!cell.value?.trim() || cell.value === "");
+        return needsEnrichment ? { ...cell, loading: true } : cell;
       });
     });
 
     setData({ ...data, rows: loadingRows });
 
     try {
-      // Prepare payload for enrichment
-      const requestData: Record<
-        string,
-        { rows: string[]; context_values: Record<string, string> }
-      > = {};
+      let totalEnriched = 0;
+      let successfulRows = 0;
 
-      data.headers.forEach((header, colIndex) => {
-        if (header && colIndex > 0) {
-          const rows = data.rows.map((row) => row[0].value);
-          const columnContext: Record<string, string> = {};
+      setToast({
+        message: `Starting agentic table enrichment for ${rowsToEnrich.length} rows...`,
+        type: "info",
+        isShowing: true,
+      });
 
-          // Generate context from other columns using row 0 as sample (or could build dynamic per-row later)
-          data.headers.forEach((otherHeader, otherIdx) => {
-            if (otherIdx !== colIndex && otherHeader.trim() !== "") {
-              columnContext[otherHeader] = data.rows[0][otherIdx].value;
-            }
+      // Process each row sequentially using the agentic approach
+      for (let i = 0; i < rowsToEnrich.length; i++) {
+        const { row, index: rowIndex } = rowsToEnrich[i];
+        const surgeonName = row[0].value;
+
+        try {
+          // Update progress
+          if (i > 0 && i % 5 === 0) {
+            setToast({
+              message: `Processing row ${i + 1}/${rowsToEnrich.length}: ${surgeonName}`,
+              type: "info",
+              isShowing: true,
+            });
+          }
+
+          const rowPayload = buildRowContext(data, row);
+          const fieldsToEnrich = data.headers
+            .map((header, index) => ({
+              header,
+              colIndex: index,
+              key: getFieldKey(data, index),
+            }))
+            .filter(({ colIndex, header }) => {
+              if (colIndex === 0) {
+                return false;
+              }
+
+              const cellValue = row[colIndex]?.value?.trim();
+              return header.trim() !== "" && (!cellValue || cellValue === "");
+            })
+            .map(({ key }) => key)
+            .filter((key): key is string => Boolean(key));
+
+          if (!fieldsToEnrich.length) {
+            setData((prevData) => {
+              const updatedRows = [...prevData.rows];
+              const updatedRow = [...updatedRows[rowIndex]];
+              data.headers.forEach((header, colIndex) => {
+                if (colIndex > 0 && header.trim() !== "") {
+                  updatedRow[colIndex] = { ...updatedRow[colIndex], loading: false };
+                }
+              });
+              updatedRows[rowIndex] = updatedRow;
+              return { ...prevData, rows: updatedRows };
+            });
+            continue;
+          }
+
+          const payload = {
+            rows: [
+              {
+                context: buildApiContextPayload(
+                  rowPayload.structuredFields,
+                  rowPayload.extraColumns,
+                  surgeonName,
+                ),
+                target_fields: fieldsToEnrich,
+                row_index: rowIndex,
+              },
+            ],
+          };
+
+          const response = await fetch(`${apiUrl}/api/enrich-medical/batch`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(payload),
           });
 
-          requestData[header] = {
-            rows,
-            context_values: columnContext,
-          };
-        }
-      });
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+          }
 
-      const response = await fetch(`${API_URL}/api/enrich-table`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(apiKey && { "Authorization": `Bearer ${apiKey}` }),
-        },
-        body: JSON.stringify({ data: requestData }),
-      });
+          const { task_id } = await response.json();
 
-      if (!response.ok) {
-        let errorMessage = "Table enrichment failed";
-        try {
-          const errorData = await response.json();
-          errorMessage = errorData.detail || errorData.message || errorMessage;
-        } catch (e) {
-          // Use default message if JSON parsing fails
+          await pollUntilComplete(task_id, rowIndex);
+
+          // Small delay between requests to be respectful to the API
+          if (i < rowsToEnrich.length - 1) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+
+        } catch (rowError) {
+          console.error(`Error enriching row ${rowIndex} (${surgeonName}):`, rowError);
+
+          setData((prevData) => {
+            const errorRows = [...prevData.rows];
+            const errorRow = [...errorRows[rowIndex]];
+            data.headers.forEach((header, colIndex) => {
+              if (colIndex > 0 && header.trim() !== "") {
+                const cellValue = row[colIndex]?.value?.trim();
+                if (!cellValue || cellValue === "") {
+                  errorRow[colIndex] = { ...errorRow[colIndex], loading: false };
+                }
+              }
+            });
+            errorRows[rowIndex] = errorRow;
+            return { ...prevData, rows: errorRows };
+          });
         }
-        throw new Error(errorMessage);
       }
 
-      const result = await response.json();
+      // Final success message
+      setToast({
+        message: `Agentic table enrichment completed: ${totalEnriched} fields enriched across ${successfulRows}/${rowsToEnrich.length} rows`,
+        type: successfulRows > 0 ? "success" : "info",
+        isShowing: true,
+      });
 
-      // Update all cells with enriched values
-      const updatedRows = data.rows.map((row, rowIndex) =>
-        row.map((cell, colIndex) => {
-          const colName = data.headers[colIndex];
-          const enrichedValue =
-            result.enriched_values?.[colName]?.[rowIndex] ?? "";
-          const sources = result.sources?.[colName]?.[rowIndex] ?? [];
-
-          return {
-            value: enrichedValue || cell.value,
-            sources,
-            enriched: enrichedValue !== "",
-            loading: false,
-          };
-        })
-      );
-
-      setData({ ...data, rows: updatedRows });
-      setToast({ message: "Table enriched", type: "success", isShowing: true });
     } catch (error) {
+      console.error('Table enrichment error:', error);
+      
       // Reset all loading states on error
       const errorRows = data.rows.map((row) =>
         row.map((cell) => ({ ...cell, loading: false }))
@@ -423,7 +792,7 @@ const Spreadsheet: React.FC<SpreadsheetProps> = ({
 
       setData({ ...data, rows: errorRows });
       setToast({
-        message: error instanceof Error ? error.message : "Table enrichment failed",
+        message: error instanceof Error ? error.message : "Agentic table enrichment failed",
         type: "error",
         isShowing: true,
       });
@@ -585,7 +954,22 @@ const Spreadsheet: React.FC<SpreadsheetProps> = ({
                       : ""
                   }`}
                 >
-                  {rowIndex + 1}
+                  <div className="flex items-center justify-center gap-1">
+                    <span className="text-sm">{rowIndex + 1}</span>
+                    {row[0].value?.length && data.headers.slice(1).some(h => h.trim()) && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          enrichRow(rowIndex);
+                        }}
+                        className="ml-1 p-1 bg-blue-100 hover:bg-blue-200 rounded text-blue-600 transition-colors opacity-60 hover:opacity-100"
+                        title={`Enrich all fields for ${row[0].value}`}
+                        disabled={row.some((cell, idx) => idx > 0 && cell.loading)}
+                      >
+                        <Sparkles size={12} />
+                      </button>
+                    )}
+                  </div>
                 </td>
                 {row.map((cell, colIndex) => (
                   <motion.td

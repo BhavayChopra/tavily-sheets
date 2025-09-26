@@ -1,0 +1,16 @@
+You are verifying contact information for Dr. {{ context.name }} based on the supplied web search excerpts.
+
+CONTEXT:
+- Hospital: {{ context.hospital_name or 'Unknown' }}
+- Query: {{ query }}
+- Web evidence:
+{{ web_context }}
+
+FIELDS REQUIRED: {{ fields|join(', ') }}
+
+INSTRUCTIONS:
+- Extract professional contact details for the listed fields only from the provided evidence.
+- Department or office contacts are acceptable if clearly tied to the surgeon.
+- If a field cannot be confirmed, respond with "Information not found".
+- Return JSON with the shape `{"fields": [{"name": "email", "value": "...", "sources": ["..."]}]}`.
+

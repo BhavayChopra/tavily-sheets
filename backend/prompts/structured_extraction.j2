@@ -1,0 +1,26 @@
+Use web search grounding to gather up-to-date professional information about Dr. {{ context.name }}.
+
+SURGEON NAME: {{ context.name }}
+{% if context.hospital_name %}PRIMARY HOSPITAL: {{ context.hospital_name }}
+{% endif %}{% if context.address %}ADDRESS: {{ context.address }}
+{% endif %}{% if context.extras %}ADDITIONAL CONTEXT:
+{% for key, value in context.extras.items() %}- {{ key|replace('_', ' ')|title }}: {{ value }}
+{% endfor %}{% endif %}
+
+TARGET FIELDS: {{ target_fields|join(', ') }}
+{% if field_guidance %}
+
+FIELD GUIDANCE:
+{% for name, guidance in field_guidance.items() %}- {{ name|replace('_', ' ')|title }}: {{ guidance }}
+{% endfor %}
+{% endif %}
+
+INSTRUCTIONS:
+- Rely on Gemini with web search grounding for factual accuracy.
+- Provide concise outputs; email/phone must be professional contact details.
+- For summary fields, limit results to four sentences (<=400 characters).
+- If information cannot be found, return "Information not found".
+- Collect source URLs for each value you provide.
+
+Return structured JSON following the provided schema and include sources per field.
+

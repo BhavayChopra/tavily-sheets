@@ -7,14 +7,12 @@ export const exportToCSV = (data: SpreadsheetData) => {
   // Convert rows to CSV format
   const csvRows = data.rows.map((row) =>
     row
-      .map((cell) => `"${cell.value.replace(/"/g, '""')}"`) // Escape quotes
+      .map((cell) => `"${cell.value.replace(/"/g, '""')}"`)
       .join(",")
   );
 
-  // Combine headers and rows
   const csvContent = [csvHeaders, ...csvRows].join("\n");
 
-  // Create a Blob and trigger download
   const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
   const link = document.createElement("a");
   const url = URL.createObjectURL(blob);
@@ -24,4 +22,10 @@ export const exportToCSV = (data: SpreadsheetData) => {
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
+};
+
+export const coerceToString = (value: unknown): string => {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") return value;
+  return String(value);
 };

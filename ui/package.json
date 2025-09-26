@@ -20,7 +20,7 @@
     "rehype-raw": "^7.0.0",
     "remark-gfm": "^4.0.0",
     "serve": "^14.2.1",
-    "xlsx": "^0.18.5"
+    "xlsx": "^0.19.3"
   },
   "devDependencies": {
     "@types/google.maps": "^3.58.1",
