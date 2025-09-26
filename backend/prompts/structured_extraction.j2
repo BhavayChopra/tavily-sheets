@@ -18,9 +18,19 @@ FIELD GUIDANCE:
 INSTRUCTIONS:
 - Rely on Gemini with web search grounding for factual accuracy.
 - Provide concise outputs; email/phone must be professional contact details.
+- Prefer institutional contact details (hospital, clinic, university). If no personal contact exists, return the most authoritative departmental contact.
 - For summary fields, limit results to four sentences (<=400 characters).
-- If information cannot be found, return "Information not found".
+- If information cannot be found, respond exactly with "Information not found".
 - Collect source URLs for each value you provide.
+- Output must be valid JSON with keys that exactly match the names in TARGET FIELDS. Do not wrap the JSON in prose.
 
-Return structured JSON following the provided schema and include sources per field.
+JSON FORMAT REQUIREMENT:
+{
+	"email": "...",
+	"phone": "...",
+	"linkedin_url": "...",
+	"personal_website": "..."
+}
+
+Return only this JSON object. Keys not present in TARGET FIELDS must be omitted.
 

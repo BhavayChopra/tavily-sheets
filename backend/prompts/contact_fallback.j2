@@ -9,8 +9,19 @@ CONTEXT:
 FIELDS REQUIRED: {{ fields|join(', ') }}
 
 INSTRUCTIONS:
-- Extract professional contact details for the listed fields only from the provided evidence.
-- Department or office contacts are acceptable if clearly tied to the surgeon.
-- If a field cannot be confirmed, respond with "Information not found".
-- Return JSON with the shape `{"fields": [{"name": "email", "value": "...", "sources": ["..."]}]}`.
+- Use ONLY the supplied web evidence to answer.
+- Prefer the surgeon's direct professional contact info. If that cannot be verified, provide the hospital/clinic department contact that best routes to the surgeon (switchboard, admissions, general surgery contact, etc.). Never return marketing/contact forms with no email/phone.
+- For emails, provide a single address. Prefer institutional domains (hospital, university, clinic). If you must use a generic address, ensure it clearly belongs to the hospital or practice.
+- For phone numbers, return a single formatted number. Use North American format when possible: (XXX) XXX-XXXX. Include extensions if explicitly stated.
+- Normalise URLs to start with https://.
+- If a field truly cannot be confirmed from the excerpts, return the string "Information not found" as the value.
+- Provide at least one supporting source URL for every value.
+- Respond with valid JSON in the format:
+	{
+		"fields": [
+			{"name": "email", "value": "...", "sources": ["https://..."]},
+			{"name": "phone", "value": "...", "sources": ["https://..."]}
+		]
+	}
+- Include only the fields requested in FIELDS REQUIRED. Omit others.
 

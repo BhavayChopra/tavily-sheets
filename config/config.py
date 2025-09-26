@@ -25,6 +25,7 @@ class AppSettings(BaseSettings):
     vertex_ai_project_id: str = Field(..., alias="VERTEX_AI_PROJECT_ID")
     vertex_ai_location: str = Field("us-central1", alias="VERTEX_AI_LOCATION")
     gemini_default_model: str = Field("gemini-2.5-flash", alias="GEMINI_DEFAULT_MODEL")
+    gemini_contact_model: str = Field("gemini-2.5-flash-lite", alias="GEMINI_CONTACT_MODEL")
     google_application_credentials: str | None = Field(
         default=None, alias="GOOGLE_APPLICATION_CREDENTIALS"
     )
@@ -58,7 +59,7 @@ class AppSettings(BaseSettings):
     # Enrichment settings
     enrichment_batch_size: int = Field(5, alias="ENRICHMENT_BATCH_SIZE")
     enrichment_contact_fields: List[str] = Field(
-        default_factory=lambda: ["email", "phone"],
+        default_factory=lambda: ["email", "phone", "linkedin_url", "personal_website"],
         alias="ENRICHMENT_CONTACT_FIELDS",
     )
 

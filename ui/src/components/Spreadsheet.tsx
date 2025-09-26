@@ -10,12 +10,14 @@ import {
   Position,
   BatchStatusResponse,
   EnrichmentRowResult,
-  BatchRowResult,
+  HeaderType,
 } from "../types";
 import { Sparkles, Trash2, Pencil, Plus } from "lucide-react";
 import { motion } from "framer-motion";
 import { ToastDetail } from "../App";
 import SourcesTooltip from "./Tooltip";
+
+const NOT_FOUND = "Information not found";
 
 interface SpreadsheetProps {
   data: SpreadsheetData;
@@ -34,7 +36,6 @@ const Spreadsheet: React.FC<SpreadsheetProps> = ({
   const [editValue, setEditValue] = useState("");
   const [isEditing, setIsEditing] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  const tableRef = useRef<HTMLTableElement>(null);
   const [tooltipOpenCell, setTooltipOpenCell] = useState<{
     row: number;
     col: number;
@@ -139,7 +140,7 @@ const Spreadsheet: React.FC<SpreadsheetProps> = ({
     };
   };
 
-  const applyRowResults = (rowIndex: number, rowResult?: BatchRowResult) => {
+  const applyRowResults = (rowIndex: number, rowResult?: EnrichmentRowResult) => {
     setData((prevData) => {
       const updatedRows = [...prevData.rows];
       const currentRow = [...updatedRows[rowIndex]];
@@ -152,13 +153,16 @@ const Spreadsheet: React.FC<SpreadsheetProps> = ({
         }
 
         const fieldData = rowResult?.fields?.[fieldKey];
-        if (fieldData && fieldData.value && fieldData.value !== "Information not found") {
+        if (fieldData) {
+          const displayValue = fieldData.value ?? "";
+          const isNotFound = displayValue === NOT_FOUND;
           const sources = (fieldData.sources || []).map((url) => ({ title: url, url }));
+
           currentRow[colIndex] = {
-            value: fieldData.value,
-            enriched: true,
+            value: displayValue,
+            enriched: !!displayValue && !isNotFound,
             loading: false,
-            sources,
+            sources: isNotFound ? [] : sources,
           };
         } else {
           currentRow[colIndex] = { ...currentRow[colIndex], loading: false };
@@ -180,7 +184,9 @@ const Spreadsheet: React.FC<SpreadsheetProps> = ({
   // Add a new column
   const addColumn = () => {
     const newHeaders = [...data.headers, "New Column"];
-    const newHeaderTypes = data.headerTypes ? [...data.headerTypes, "extra"] : undefined;
+    const newHeaderTypes = data.headerTypes
+      ? ([...data.headerTypes, "extra"] as HeaderType[])
+      : undefined;
     const newFieldKeys = data.fieldKeys ? [...data.fieldKeys, null] : undefined;
     const newRows = data.rows.map((row) => [...row, { value: "" }]);
     setData({
@@ -212,12 +218,24 @@ const Spreadsheet: React.FC<SpreadsheetProps> = ({
   // Focus on cell
   const focusCell = (row: number, col: number) => {
     if (tooltipOpenCell?.row === row && tooltipOpenCell?.col === col) {
-      return; // If tooltip is open for this cell, don't trigger edit mode
+      return;
     }
 
+    const nextValue = data.rows[row]?.[col]?.value ?? "";
     setActiveCell({ row, col });
-    setEditValue(data.rows[row][col].value);
+    setEditValue(nextValue);
+    setIsEditing(false);
+  };
+
+  const enterEditMode = (row: number, col: number, initialValue?: string) => {
+    const cell = data.rows[row]?.[col];
+    if (!cell || cell.loading) {
+      return;
+    }
+    setActiveCell({ row, col });
     setIsEditing(true);
+    setEditValue(initialValue !== undefined ? initialValue : cell.value ?? "");
+    setTimeout(() => inputRef.current?.focus(), 0);
   };
 
   // Handle cell change
@@ -237,18 +255,98 @@ const Spreadsheet: React.FC<SpreadsheetProps> = ({
       };
       setData({ ...data, rows: newRows });
       setIsEditing(false);
-      setActiveCell(null);
+      setActiveCell({ row, col });
     }
   };
 
   // Handle key events
-  const handleKeyDown = (e: React.KeyboardEvent) => {
+  const handleKeyDown = (
+    e: React.KeyboardEvent<HTMLTableCellElement | HTMLInputElement>,
+  ) => {
     if (isEditing) {
       if (e.key === "Enter") {
+        e.preventDefault();
         saveCell();
       } else if (e.key === "Escape") {
+        e.preventDefault();
         setIsEditing(false);
+        setEditValue("");
+      }
+      return;
+    }
+
+    if (!activeCell) {
+      return;
+    }
+
+    const { row, col } = activeCell;
+
+    switch (e.key) {
+      case "Enter": {
+        e.preventDefault();
+        enterEditMode(row, col);
+        break;
+      }
+      case "Escape": {
+        e.preventDefault();
         setActiveCell(null);
+        setIsEditing(false);
+        setEditValue("");
+        break;
+      }
+      case "ArrowUp":
+      case "ArrowDown":
+      case "ArrowLeft":
+      case "ArrowRight": {
+        e.preventDefault();
+        const rowDelta = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
+        const colDelta = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+
+        setActiveCell((prev) => {
+          const base = prev ?? { row: 0, col: 0 };
+          const rowCount = data.rows.length;
+          const colCount = data.headers.length;
+          const nextRow = Math.min(Math.max(base.row + rowDelta, 0), rowCount - 1);
+          const nextCol = Math.min(Math.max(base.col + colDelta, 0), colCount - 1);
+          setEditValue(data.rows[nextRow]?.[nextCol]?.value ?? "");
+          return { row: nextRow, col: nextCol };
+        });
+        break;
+      }
+      case "Tab": {
+        e.preventDefault();
+        const colDelta = e.shiftKey ? -1 : 1;
+        setActiveCell((prev) => {
+          const base = prev ?? { row: 0, col: 0 };
+          const rowCount = data.rows.length;
+          const colCount = data.headers.length;
+          let nextRow = base.row;
+          let nextCol = base.col + colDelta;
+
+          if (nextCol < 0) {
+            nextCol = colCount - 1;
+            nextRow = Math.max(base.row - 1, 0);
+          } else if (nextCol >= colCount) {
+            nextCol = 0;
+            nextRow = Math.min(base.row + 1, rowCount - 1);
+          }
+
+          setEditValue(data.rows[nextRow]?.[nextCol]?.value ?? "");
+          return { row: nextRow, col: nextCol };
+        });
+        break;
+      }
+      case "Backspace":
+      case "Delete": {
+        e.preventDefault();
+        enterEditMode(row, col, "");
+        break;
+      }
+      default: {
+        if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          e.preventDefault();
+          enterEditMode(row, col, e.key);
+        }
       }
     }
   };
@@ -266,30 +364,27 @@ const Spreadsheet: React.FC<SpreadsheetProps> = ({
     taskId: string,
     rowIndex: number,
     onProgress?: (rowResult: EnrichmentRowResult) => void,
-  ) => {
+  ): Promise<EnrichmentRowResult | undefined> => {
     let status: BatchStatusResponse;
+    let matchedRow: EnrichmentRowResult | undefined;
+
     do {
       status = await pollTaskStatus(taskId);
-      if (status.result?.rows) {
-        status.result.rows.forEach((rowResult) => {
-          if (typeof rowResult.row_index === "number") {
-            applyRowResults(rowResult.row_index, rowResult);
-            if (rowResult.row_index === rowIndex) {
-              onProgress?.(rowResult);
-            }
+      status.result?.rows?.forEach((rowResult) => {
+        if (typeof rowResult.row_index === "number") {
+          applyRowResults(rowResult.row_index, rowResult);
+          if (rowResult.row_index === rowIndex) {
+            matchedRow = rowResult;
+            onProgress?.(rowResult);
           }
-        });
-      }
+        }
+      });
       if (status.status !== "completed") {
         await new Promise((resolve) => setTimeout(resolve, 1500));
       }
     } while (status.status !== "completed");
 
-    status.result?.rows?.forEach((rowResult) => {
-      if (typeof rowResult.row_index === "number") {
-        applyRowResults(rowResult.row_index, rowResult);
-      }
-    });
+    return matchedRow;
   };
 
   const enrichRow = async (rowIndex: number) => {
@@ -360,20 +455,18 @@ const Spreadsheet: React.FC<SpreadsheetProps> = ({
 
       console.log(`Enriching ${fieldsToEnrich.length} fields for ${row[0].value}:`, fieldsToEnrich);
 
-    const { structuredFields, extraColumns } = buildRowContext(data, row);
+      const { structuredFields, extraColumns } = buildRowContext(data, row);
+      const contextPayload = buildApiContextPayload(
+        structuredFields,
+        extraColumns,
+        row[0]?.value ?? "",
+      );
       const payload = {
         rows: [
           {
-            context: {
-              name: structuredFields.name,
-              hospital_name: structuredFields.hospital_name,
-              address: structuredFields.address,
-              phone: structuredFields.phone,
-              extras: structuredFields,
-              extra_columns: extraColumns,
-            },
+            context: contextPayload,
             target_fields: fieldsToEnrich,
-          row_index: rowIndex,
+            row_index: rowIndex,
           },
         ],
       };
@@ -395,8 +488,8 @@ const Spreadsheet: React.FC<SpreadsheetProps> = ({
       const finalRow = await pollUntilComplete(task_id, rowIndex);
 
       const enrichedCount = finalRow
-        ? Object.values(finalRow.fields || {}).filter(
-            (field) => field.value && field.value !== "Information not found",
+        ? Object.values(finalRow.fields).filter(
+            (field) => field.value && field.value !== NOT_FOUND,
           ).length
         : 0;
 
@@ -849,7 +942,6 @@ const Spreadsheet: React.FC<SpreadsheetProps> = ({
     >
       <div className="w-full overflow-x-auto overflow-y-visible">
         <table
-          ref={tableRef}
           className="min-w-full border-separate border-spacing-0"
         >
           <thead>
@@ -981,7 +1073,10 @@ const Spreadsheet: React.FC<SpreadsheetProps> = ({
                         ? "last-cell"
                         : ""
                     }`}
+                    tabIndex={0}
                     onClick={() => focusCell(rowIndex, colIndex)}
+                    onDoubleClick={() => enterEditMode(rowIndex, colIndex)}
+                    onKeyDown={handleKeyDown}
                     data-enriched={cell.enriched ? "true" : "false"}
                   >
                     {activeCell?.row === rowIndex &&
